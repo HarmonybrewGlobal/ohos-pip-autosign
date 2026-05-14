@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+
+import os
+import sys
+import shutil
+import argparse
+from pathlib import Path
+
+# 常量定义，方便后续维护
+HOOK_MODULE_NAME = "_ohos_pip_autosign_hook"
+HOOK_FILE_NAME = f"{HOOK_MODULE_NAME}.py"
+PTH_FILE_NAME = "ohos_pip_autosign.pth"
+SIGN_TOOL_BIN = "binary-sign-tool"
+
+
+def resolve_env_paths():
+    """
+    解析工具所需的关键路径
+    返回: (hook_template_path, venv_root, site_packages_path)
+    """
+    # 获取脚本安装位置
+    # /usr/local/bin/ohos-pip-autosign -> /usr/local/libexec/_ohos_pip_autosign_hook.py
+    current_bin_dir = Path(__file__).resolve().parent
+    template_path = current_bin_dir.parent / "libexec" / HOOK_FILE_NAME
+
+    # 检测虚拟环境
+    venv_dir = os.environ.get("VIRTUAL_ENV")
+    sp_dir = None
+
+    if venv_dir:
+        import site
+
+        # 针对当前激活的 Python 解析 site-packages
+        try:
+            sp_dir = Path(site.getsitepackages()[0])
+        except Exception:
+            # 备选方案：通过 sys.path 寻找
+            sp_dir = Path([p for p in sys.path if "site-packages" in p][0])
+
+    return template_path, venv_dir, sp_dir
+
+
+def activate():
+    """在当前 venv 中注入签名钩子"""
+    tpl, venv, sp = resolve_env_paths()
+
+    if not venv or not sp:
+        print("❌ [Error] No virtual environment detected. Please 'source' your venv first.")
+        sys.exit(1)
+
+    if not tpl.exists():
+        print(f"❌ [Error] Hook template missing at: {tpl}")
+        sys.exit(1)
+
+    # 写入模块文件与引导文件
+    try:
+        shutil.copy(tpl, sp / HOOK_FILE_NAME)
+        (sp / PTH_FILE_NAME).write_text(f"import {HOOK_MODULE_NAME}\n", encoding="utf-8")
+
+        print(f"✅ [Success] OHOS Pip Autosign activated.")
+        print(f"   Environment: {venv}")
+        print(f"   Injection:   {sp}")
+    except Exception as e:
+        print(f"❌ [Error] Failed to activate: {e}")
+        sys.exit(1)
+
+
+def deactivate():
+    """清理当前 venv 中的签名钩子"""
+    _, venv, sp = resolve_env_paths()
+
+    if not venv or not sp:
+        print("❌ [Error] No virtual environment detected.")
+        sys.exit(1)
+
+    targets = [sp / HOOK_FILE_NAME, sp / PTH_FILE_NAME]
+    removed_any = False
+
+    for target in targets:
+        if target.exists():
+            target.unlink()
+            removed_any = True
+
+    if removed_any:
+        print(f"✅ [Success] OHOS Pip Autosign removed from: {venv}")
+    else:
+        print("ℹ️  [Info] Hook was not active in this environment.")
+
+
+def show_status():
+    """展示当前环境注入状态与工具链可用性"""
+    tpl, venv, sp = resolve_env_paths()
+    llvm_tools = ["llvm-strip", "llvm-objcopy", "llvm-readelf"]
+
+    print(f"\n{'=' * 15} OHOS Pip Autosign {'=' * 15}")
+
+    # 1. 环境状态 (Virtual Environment & Hook)
+    if venv:
+        is_active = sp and (sp / PTH_FILE_NAME).exists()
+        status_str = "🟢 ACTIVE" if is_active else "⚪ INACTIVE"
+        print(f"Virtual Env: {venv}")
+        print(f"Hook Status: {status_str}")
+    else:
+        print(f"Virtual Env: None (Global Python)")
+        print(f"Hook Status: N/A")
+
+    # 2. 核心签名工具状态
+    sign_tool = shutil.which(SIGN_TOOL_BIN)
+    if sign_tool:
+        print(f"Sign Tool:   🟢 Found ({sign_tool})")
+    else:
+        print(f"Sign Tool:   🔴 NOT FOUND (Missing {SIGN_TOOL_BIN} in PATH)")
+
+    # 3. LLVM 辅助工具链状态
+    print(f"LLVM Toolchain:")
+    for tool in llvm_tools:
+        path = shutil.which(tool)
+        if path:
+            print(f"  - {tool:12}: 🟢 Found ({path})")
+        else:
+            print(f"  - {tool:12}: 🔴 NOT FOUND")
+
+    print(f"{'=' * 49}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="OHOS Pip Automated Binary Signer Manager")
+    parser.add_argument(
+        "command",
+        choices=["activate", "deactivate", "status"],
+        help="Action to perform on the current virtual environment",
+    )
+
+    args = parser.parse_args()
+
+    if args.command == "activate":
+        activate()
+    elif args.command == "deactivate":
+        deactivate()
+    elif args.command == "status":
+        show_status()
+
+
+if __name__ == "__main__":
+    main()
